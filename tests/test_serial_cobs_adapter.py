@@ -34,9 +34,10 @@ def with_crc(body: bytes) -> bytes:
 class FakeSerial:
     """Answers each write with the next canned reply; bytes before it are stale."""
 
-    def __init__(self, replies=(), stale=b"", **kwargs):
+    def __init__(self, replies=(), stale=b"", inflight=b"", **kwargs):
         self.replies = list(replies)
         self.rx = bytearray(stale)
+        self.inflight = bytes(inflight)  # arrives right after the next clear
         self.written = []
         self.timeout = kwargs.get("timeout")
         self.is_open = True
@@ -47,6 +48,8 @@ class FakeSerial:
 
     def reset_input_buffer(self):
         self.rx.clear()
+        self.rx += self.inflight
+        self.inflight = b""
 
     def write(self, data):
         self.written.append(bytes(data))
@@ -58,6 +61,11 @@ class FakeSerial:
         del self.rx[:n]
         return out
 
+    def read_until(self, expected):
+        i = self.rx.find(expected)
+        n = len(self.rx) if i < 0 else i + len(expected)
+        return self.read(n)
+
     def close(self):
         self.is_open = False
 
@@ -66,9 +74,9 @@ class FakeSerial:
 def fake(monkeypatch):
     holder = {}
 
-    def make(replies=(), stale=b""):
+    def make(replies=(), stale=b"", inflight=b""):
         def factory(**kwargs):
-            holder["serial"] = FakeSerial(replies, stale, **kwargs)
+            holder["serial"] = FakeSerial(replies, stale, inflight, **kwargs)
             return holder["serial"]
         monkeypatch.setattr(serial_cobs_adapter.serial, "Serial", factory)
         return holder
@@ -136,3 +144,17 @@ def test_no_crc_configured(fake):
     with SerialCOBSAdapter("u", port="p", request="x", settle=0) as a:
         m = a.measure()
     assert m["status"] == "success" and "crc_ok" not in m
+
+
+def test_no_request_skips_partial_frame(fake):
+    # Without a request the device streams; the clear can land mid-frame.
+    # Cut a frame at every position: the tail must never be returned.
+    old, new = b"\x10\x01\x02\x03\x00\x05\x06\x07\x08", b"\x10new"
+    enc = cobs_encode(old) + b"\x00"
+    for cut in range(1, len(enc)):
+        # settle=0 clears once on open, so put the tail in after that clear
+        fake(inflight=b"")
+        with SerialCOBSAdapter("u", port="p", settle=0) as a:
+            a.serial.inflight = enc[cut:] + cobs_encode(new) + b"\x00"
+            m = a.measure()
+        assert m["status"] == "success" and m["frame"] == new.hex(), cut

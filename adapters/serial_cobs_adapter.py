@@ -37,58 +37,6 @@ def crc16_ok(frame: bytes) -> bool:
     return binascii.crc_hqx(frame[:-2], 0xFFFF) == (frame[-2] | (frame[-1] << 8))
 
 
-class CobsReader:
-    """Reads 0x00-delimited COBS frames from an open serial port."""
-
-    def __init__(self, ser: serial.Serial, crc: str = "none"):
-        if crc not in CRCS:
-            raise ValueError(f"crc must be one of {CRCS}, not '{crc}'")
-        self.serial = ser
-        self.crc = crc
-        self.buf = bytearray()
-
-    def clear(self):
-        """Forget everything received so far, on the host and in this reader."""
-        self.serial.reset_input_buffer()
-        self.buf.clear()
-
-    def read_frame(self, timeout: float) -> Optional[Dict[str, Any]]:
-        """The next frame, or None if none completed within @timeout seconds.
-
-        Returns {"frame": <decoded bytes as hex>, "cobs_ok": bool} plus
-        "crc_ok" when a CRC is configured. A frame that does not decode keeps
-        its raw bytes in "frame" with cobs_ok False. Empty frames (back-to-back
-        delimiters) are skipped.
-        """
-        end = time.monotonic() + timeout
-        while True:
-            i = self.buf.find(0)
-            while i == 0:  # a delimiter with nothing before it
-                del self.buf[:1]
-                i = self.buf.find(0)
-            if i > 0:
-                raw = bytes(self.buf[:i])
-                del self.buf[:i + 1]
-                return self._result(raw)
-            left = end - time.monotonic()
-            if left <= 0:
-                return None
-            self.serial.timeout = min(left, 0.05)
-            self.buf += self.serial.read(max(1, self.serial.in_waiting))
-
-    def _result(self, raw: bytes) -> Dict[str, Any]:
-        frame = cobs_decode(raw)
-        if frame is None:
-            out = {"frame": raw.hex(), "cobs_ok": False}
-            if self.crc != "none":
-                out["crc_ok"] = False
-            return out
-        out = {"frame": frame.hex(), "cobs_ok": True}
-        if self.crc == "crc16":
-            out["crc_ok"] = crc16_ok(frame)
-        return out
-
-
 class SerialCOBSAdapter(MeasurementAdapter):
     """
     A generic serial adapter for devices that answer with one binary frame,
@@ -118,17 +66,15 @@ class SerialCOBSAdapter(MeasurementAdapter):
         self.crc = crc
         self.settle = float(settle)
         self.serial = None
-        self.reader = None
         self.bad_frames = 0
 
     def __enter__(self):
         logger.info(f"[SerialCOBSAdapter:{self.name}] Connecting to {self.port}...")
         self.serial = serial.Serial(port=self.port, baudrate=self.baudrate, timeout=self.timeout)
-        self.reader = CobsReader(self.serial, self.crc)
         # A device may announce itself when the port opens; let that arrive
         # and discard it, so the first measure() gets its own reply.
         time.sleep(self.settle)
-        self.reader.clear()
+        self.serial.reset_input_buffer()
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -137,14 +83,21 @@ class SerialCOBSAdapter(MeasurementAdapter):
             self.serial.close()
 
     def measure(self) -> Dict[str, Any]:
-        self.reader.clear()
+        self.serial.reset_input_buffer()
         if self.request:
             self.serial.write(self.request)
-        got = self.reader.read_frame(self.timeout)
-        if got is None:
+        else:
+            # The device may be in the middle of a frame; skip to its end so
+            # the tail is not taken as a frame.
+            self.serial.read_until(b"\x00")
+        raw = self.serial.read_until(b"\x00")
+        while raw == b"\x00":  # skip empty frames (back-to-back delimiters)
+            raw = self.serial.read_until(b"\x00")
+        if not raw.endswith(b"\x00"):
             logger.warning(f"[{self.name}] Timeout waiting for a frame")
             return {"status": "timeout", "bad_frames": self.bad_frames}
 
+        got = self._check(raw[:-1])
         good = got["cobs_ok"] and got.get("crc_ok", True)
         if not good:
             self.bad_frames += 1
@@ -152,3 +105,12 @@ class SerialCOBSAdapter(MeasurementAdapter):
         got["status"] = "success" if good else "failed"
         got["bad_frames"] = self.bad_frames
         return got
+
+    def _check(self, raw: bytes) -> Dict[str, Any]:
+        """Decode one frame (without its 0x00). A frame that does not decode
+        keeps its raw bytes in "frame" with cobs_ok False."""
+        frame = cobs_decode(raw)
+        out = {"frame": (raw if frame is None else frame).hex(), "cobs_ok": frame is not None}
+        if self.crc == "crc16":
+            out["crc_ok"] = frame is not None and crc16_ok(frame)
+        return out

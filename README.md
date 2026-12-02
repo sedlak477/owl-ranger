@@ -94,7 +94,7 @@ Each measurement clears the input, sends the optional request, and returns the n
 - `port`: **Required**. Serial port.
 - `baudrate`: Connection speed (default: `115200`).
 - `timeout`: Seconds to wait for the frame (default: `1.0`).
-- `request`: Bytes to send before each measurement, with Python string escapes, e.g. `request=x` or `request=x\n` (default: none, just read the next frame).
+- `request`: Bytes to send before each measurement, with Python string escapes, e.g. `request=x` or `request=x\n` (default: none: skip the rest of the frame in progress and return the next one).
 - `crc`: `crc16` checks the frame's last two bytes as a little-endian CRC-16/CCITT-FALSE over the rest (default: `none`).
 - `settle`: Seconds to wait after opening before discarding input, so a frame the device sends when the port opens is not taken as the first reply (default: `0.3`).
 
