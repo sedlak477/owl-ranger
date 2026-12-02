@@ -205,6 +205,20 @@ def create_sidecar(filename: str, args: argparse.Namespace, adapters: list, time
     logger.info(f"Sidecar metadata saved to {filename}")
 
 
+OWL_TIMEOUT = 10.0  # s, serial read timeout towards the OWL
+
+
+class StartupError(Exception):
+    """A problem before measuring starts, reported as a plain error message instead of a traceback."""
+
+
+def led_off(owl: OWL) -> None:
+    try:
+        owl.set_LED(False)
+    except (TimeoutError, serial.SerialException) as e:
+        logger.warning(f"Could not turn off the OWL LED: {e}")
+
+
 def find_owl_port() -> str:
     """Attempts to auto-discover the OWL platform serial port."""
     # We look for the known vendor/product ID pair or descriptor string for the Generic OWL
@@ -216,7 +230,7 @@ def find_owl_port() -> str:
             logger.info(f"Auto-discovered OWL on {p.device}")
             return p.device
         
-    raise RuntimeError("Could not auto-discover the OWL platform serial port. Please specify --owl-port manually.")
+    raise StartupError("Could not auto-discover the OWL platform serial port. Please specify --owl-port manually.")
 
 
 def main():
@@ -267,69 +281,74 @@ def main():
         stack.enter_context(keep.running())
         
         logger.info(f"Initializing OWL platform on {owl_port}...")
-        owl = stack.enter_context(OWL(owl_port))
-
         try:
+            owl = stack.enter_context(OWL(owl_port, timeout=OWL_TIMEOUT))
             if not args.no_led:
                 owl.set_LED(True)
+                # Registered after the OWL, so it runs before the port is closed
+                stack.callback(led_off, owl)
             if args.motor:
                 logger.info(f"Applying motor settings: {args.motor}")
                 owl.set_setting(args.motor)
             motor_settings = owl.get_setting(DEFAULT_SNAPSHOT + [k for k in args.motor if k not in DEFAULT_SNAPSHOT])
             owl.goto(0)
+        except TimeoutError as e:
+            raise StartupError(
+                f"The OWL on {owl_port} did not respond within {OWL_TIMEOUT:g} s. "
+                "Check that it is powered and running the OWL firmware, and that --owl-port is right."
+            ) from e
+        except serial.SerialException as e:
+            raise StartupError(f"Could not open the OWL on {owl_port}: {e}") from e
 
-            logger.info("Initializing measuring adapters...")
-            adapters = []
-            for adapter_instance in args.adapter:
-                ready_adapter = stack.enter_context(adapter_instance)
-                adapters.append(ready_adapter)
-                
-            logger.info("Initialization complete.")
+        logger.info("Initializing measuring adapters...")
+        adapters = []
+        for adapter_instance in args.adapter:
+            ready_adapter = stack.enter_context(adapter_instance)
+            adapters.append(ready_adapter)
+            
+        logger.info("Initialization complete.")
 
-            # Stream records to a hidden in-progress file so an aborted run can be recovered with --recover
-            create_sidecar(temp_sidecar, args, adapters, start_timestamp, motor_settings)
-            jsonl_file = stack.enter_context(open(temp_jsonl, "a"))
-            logger.info(f"Streaming measurements to {temp_jsonl}")
+        # Stream records to a hidden in-progress file so an aborted run can be recovered with --recover
+        create_sidecar(temp_sidecar, args, adapters, start_timestamp, motor_settings)
+        jsonl_file = stack.enter_context(open(temp_jsonl, "a"))
+        logger.info(f"Streaming measurements to {temp_jsonl}")
 
-            pbar_outer = RainbowTqdm(list(enumerate(angles)), desc="Overall Progress")
-            for step_idx, angle_idx in pbar_outer:
-                current_angle = step_size * angle_idx + args.angle_offset
-                owl.goto(current_angle)
+        pbar_outer = RainbowTqdm(list(enumerate(angles)), desc="Overall Progress")
+        for step_idx, angle_idx in pbar_outer:
+            current_angle = step_size * angle_idx + args.angle_offset
+            owl.goto(current_angle)
 
-                # Collect samples one at a time across all adapters, interleaved,
-                # so each adapter's readings are as close in time as possible.
-                for sample_idx in RainbowTqdm(range(args.samples), desc="Samples", leave=False):
-                    for adapter in adapters:
-                        measured_angle = owl.get_absolute_angle()
-                        raw_angle = owl.get_mechanical_angle()
-                        meas = adapter.measure()
-                        meas_record = {
-                            "timestamp": datetime.now().isoformat(),
-                            "angle": current_angle,
-                            "measured_angle": measured_angle,
-                            "raw_angle": raw_angle,
-                            "adapter_name": adapter.name,
-                            "angle_idx": angle_idx,
-                            "step_idx": step_idx,
-                            "sample_idx": sample_idx,
-                            **meas
-                        }
-                        jsonl_file.write(json.dumps(meas_record, default=str) + "\n")
-                # Flush once per step: cheap, and bounds the loss on a crash to the current step
-                jsonl_file.flush()
+            # Collect samples one at a time across all adapters, interleaved,
+            # so each adapter's readings are as close in time as possible.
+            for sample_idx in RainbowTqdm(range(args.samples), desc="Samples", leave=False):
+                for adapter in adapters:
+                    measured_angle = owl.get_absolute_angle()
+                    raw_angle = owl.get_mechanical_angle()
+                    meas = adapter.measure()
+                    meas_record = {
+                        "timestamp": datetime.now().isoformat(),
+                        "angle": current_angle,
+                        "measured_angle": measured_angle,
+                        "raw_angle": raw_angle,
+                        "adapter_name": adapter.name,
+                        "angle_idx": angle_idx,
+                        "step_idx": step_idx,
+                        "sample_idx": sample_idx,
+                        **meas
+                    }
+                    jsonl_file.write(json.dumps(meas_record, default=str) + "\n")
+            # Flush once per step: cheap, and bounds the loss on a crash to the current step
+            jsonl_file.flush()
 
-            jsonl_file.close()
+        jsonl_file.close()
 
-            timestamp = datetime.now().strftime(TIMESTAMP_FORMAT)
-            write_csv(read_jsonl(temp_jsonl), f"{args.out}/{timestamp}.csv")
-            create_sidecar(f"{args.out}/{timestamp}.md", args, adapters, timestamp, motor_settings)
+        timestamp = datetime.now().strftime(TIMESTAMP_FORMAT)
+        write_csv(read_jsonl(temp_jsonl), f"{args.out}/{timestamp}.csv")
+        create_sidecar(f"{args.out}/{timestamp}.md", args, adapters, timestamp, motor_settings)
 
-            os.remove(temp_jsonl)
-            os.remove(temp_sidecar)
+        os.remove(temp_jsonl)
+        os.remove(temp_sidecar)
 
-        finally:
-            if not args.no_led:
-                owl.set_LED(False)
     
     duration = time.time() - start_time
     minutes = int(duration // 60)
@@ -340,4 +359,8 @@ def main():
     print('\a', end='', flush=True)
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except StartupError as e:
+        logger.error(e)
+        sys.exit(1)
