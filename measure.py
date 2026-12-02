@@ -4,7 +4,7 @@ import os
 import json
 from types import TracebackType
 from typing import Any
-from tqdm import tqdm
+from progress import RainbowTqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 from pyowl import OWL, MOTOR_SETTINGS, DEFAULT_SNAPSHOT
 import math
@@ -262,7 +262,7 @@ def main():
     with ExitStack() as stack:
         stack.push(handle_abort)
         # Make sure logs don't mess up the progress bars
-        stack.enter_context(logging_redirect_tqdm())
+        stack.enter_context(logging_redirect_tqdm(tqdm_class=RainbowTqdm))
         # Keep the system awake during the measurement
         stack.enter_context(keep.running())
         
@@ -291,14 +291,14 @@ def main():
             jsonl_file = stack.enter_context(open(temp_jsonl, "a"))
             logger.info(f"Streaming measurements to {temp_jsonl}")
 
-            pbar_outer = tqdm(list(enumerate(angles)), desc="Overall Progress")
+            pbar_outer = RainbowTqdm(list(enumerate(angles)), desc="Overall Progress")
             for step_idx, angle_idx in pbar_outer:
                 current_angle = step_size * angle_idx + args.angle_offset
                 owl.goto(current_angle)
 
                 # Collect samples one at a time across all adapters, interleaved,
                 # so each adapter's readings are as close in time as possible.
-                for sample_idx in tqdm(range(args.samples), desc="Samples", leave=False):
+                for sample_idx in RainbowTqdm(range(args.samples), desc="Samples", leave=False):
                     for adapter in adapters:
                         measured_angle = owl.get_absolute_angle()
                         raw_angle = owl.get_mechanical_angle()
