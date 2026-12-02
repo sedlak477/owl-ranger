@@ -26,6 +26,8 @@ uv run measure.py \
 | `--angle-offset`    | `float` | `0.0`   | Initial angle offset in radians.                                         |
 | `--steps`           | `int`   | `180`   | Number of angle steps (full 360° rotation divided by this).              |
 | `--samples`         | `int`   | `10`    | Measurements per angle step.                                             |
+| `--shuffle`         | `bool`  | `False` | Visit the angle steps in random order instead of sequentially.           |
+| `--seed`            | `int`   | `None`  | Seed for `--shuffle` (random if omitted). The seed used is written to the sidecar. |
 | `--no-led`          | `bool`  | `False` | Don't use the user LED to indicate progress.                             |
 | `--out`             | `str`   | `out`   | Output directory.                                                        |
 | `--comment`         | `str`   | `""`    | Optional comment for metadata.                                           |
