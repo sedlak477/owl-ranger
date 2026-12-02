@@ -26,6 +26,8 @@ uv run measure.py \
 | `--angle-offset`    | `float` | `0.0`   | Initial angle offset in radians.                                         |
 | `--steps`           | `int`   | `180`   | Number of angle steps (full 360° rotation divided by this).              |
 | `--samples`         | `int`   | `10`    | Measurements per angle step.                                             |
+| `--shuffle`         | `bool`  | `False` | Visit the angle steps in random order instead of sequentially.           |
+| `--seed`            | `int`   | `None`  | Seed for `--shuffle` (random if omitted). The seed used is written to the sidecar. |
 | `--no-led`          | `bool`  | `False` | Don't use the user LED to indicate progress.                             |
 | `--out`             | `str`   | `out`   | Output directory.                                                        |
 | `--comment`         | `str`   | `""`    | Optional comment for metadata.                                           |
@@ -36,6 +38,8 @@ uv run measure.py \
 ### Motor settings
 
 `--motor` sets SimpleFOC motor settings through [pyowl](https://github.com/sedlak477/pyowl) before the OWL moves to 0, e.g. the velocity and angle PID gains (`VP`, `VI`, `VD`, `VR`, `VL`, `AP`, ...) and the velocity limit (`LV`, rad/s). The codes are the firmware's `M` commands without the `M`. Settings stay in effect until the OWL restarts, so the sidecar records the angle/velocity PID settings and limits read back from the OWL on every run, marking the ones set via `--motor`.
+
+If heavy or off-center payloads cause overshoot or oscillations, try reducing the integral gain of the velocity PID (default `10`), e.g. `--motor VI=1`. Lowering the angle P gain (`AP`, default `20`) also makes the approach less aggressive.
 
 ### Partial results and recovery
 
